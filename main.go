@@ -34,7 +34,6 @@ func main() {
 		if errors.Is(err, flag.ErrHelp) {
 			os.Exit(0)
 		}
-		// flag package already printed the error to stderr.
 		os.Exit(2)
 	}
 
@@ -102,11 +101,6 @@ func main() {
 	}
 
 	rdmaCollector := collector.New(provider, logger, collectorOpts...)
-	probeCtx, probeCancel := context.WithTimeout(context.Background(), cfg.ScrapeTimeout)
-	if err := rdmaCollector.ProbeNetDevStats(probeCtx); err != nil {
-		logger.Warn("netdev capability probe failed", "err", err)
-	}
-	probeCancel()
 
 	registry := prometheus.NewRegistry()
 	registry.MustRegister(
@@ -126,6 +120,14 @@ func main() {
 	go func() {
 		if serveErr := srv.ListenAndServe(); serveErr != nil {
 			errCh <- serveErr
+		}
+	}()
+
+	go func() {
+		probeCtx, probeCancel := context.WithTimeout(context.Background(), cfg.ScrapeTimeout)
+		defer probeCancel()
+		if err := rdmaCollector.ProbeNetDevStats(probeCtx); err != nil {
+			logger.Warn("netdev capability probe failed", "err", err)
 		}
 	}()
 

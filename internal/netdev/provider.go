@@ -11,7 +11,6 @@ type statsClient interface {
 	Close()
 }
 
-// EthtoolStatsProvider reads per-interface counters via ethtool.
 type EthtoolStatsProvider struct {
 	mu     sync.Mutex
 	client statsClient
@@ -21,32 +20,38 @@ func newEthtoolStatsProvider(client statsClient) *EthtoolStatsProvider {
 	return &EthtoolStatsProvider{client: client}
 }
 
-// Stats fetches counters for the specified netdev.
 func (p *EthtoolStatsProvider) Stats(ctx context.Context, netDev string) (map[string]uint64, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 
-	p.mu.Lock()
-	defer p.mu.Unlock()
-
-	if err := ctx.Err(); err != nil {
-		return nil, err
+	type statsResult struct {
+		stats map[string]uint64
+		err   error
 	}
+	ch := make(chan statsResult, 1)
+	go func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		s, err := p.client.Stats(netDev)
+		ch <- statsResult{stats: s, err: err}
+	}()
 
-	stats, err := p.client.Stats(netDev)
-	if err != nil {
-		return nil, fmt.Errorf("read ethtool stats for %s: %w", netDev, err)
+	select {
+	case r := <-ch:
+		if r.err != nil {
+			return nil, fmt.Errorf("read ethtool stats for %s: %w", netDev, r.err)
+		}
+		out := make(map[string]uint64, len(r.stats))
+		for k, v := range r.stats {
+			out[k] = v
+		}
+		return out, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
-
-	out := make(map[string]uint64, len(stats))
-	for k, v := range stats {
-		out[k] = v
-	}
-	return out, nil
 }
 
-// Close closes the underlying ethtool client.
 func (p *EthtoolStatsProvider) Close() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
